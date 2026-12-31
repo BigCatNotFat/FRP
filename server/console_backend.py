@@ -415,7 +415,8 @@ class TerminalSession:
 
 
 TERMINALS: Dict[str, TerminalSession] = {}
-TICKETS: Dict[str, Tuple[str, str, float]] = {}  # ticket -> (terminal_id, sid, expires_at)
+TICKETS: Dict[str, Tuple[str, str, float]] = {}  # stream ticket -> (terminal_id, sid, expires_at)
+PREPARE_TICKETS: Dict[str, Tuple[dict, str, float]] = {}  # prepare ticket -> (payload, sid, expires_at)
 
 
 def issue_ticket(terminal_id: str, sid: str) -> str:
@@ -424,6 +425,15 @@ def issue_ticket(terminal_id: str, sid: str) -> str:
         TICKETS.pop(k, None)
     ticket = secrets.token_urlsafe(36)  # 48 chars [A-Za-z0-9_-]
     TICKETS[ticket] = (terminal_id, sid, now + TICKET_TTL)
+    return ticket
+
+
+def issue_prepare_ticket(payload: dict, sid: str) -> str:
+    now = time.time()
+    for k in [k for k, v in PREPARE_TICKETS.items() if v[2] < now]:
+        PREPARE_TICKETS.pop(k, None)
+    ticket = secrets.token_urlsafe(36)
+    PREPARE_TICKETS[ticket] = (payload, sid, now + TICKET_TTL)
     return ticket
 
 
@@ -539,10 +549,22 @@ async def handle_machine_prepare(request: web.Request) -> web.Response:
     except Exception as e:
         return web.json_response({"error": f"无法探测 SSH 主机指纹: {e}"}, status=502)
 
+    body = await read_json_body(request)
     row = get_machine_row(mid)
     saved_fp = row["trusted_fingerprint"] if row else ""
     trusted = bool(saved_fp and saved_fp == live_fp)
     has_saved_pwd = bool(row and row["ssh_password_enc"] and trusted)
+
+    prep_payload = {
+        "machineId": mid,
+        "username": str(body.get("username") or "").strip(),
+        "password": str(body.get("password") or ""),
+        "remember": bool(body.get("remember")),
+        "trust": bool(body.get("trust")),
+        "useSaved": bool(body.get("useSaved")),
+        "fingerprint": live_fp,
+    }
+    prep_ticket = issue_prepare_ticket(prep_payload, sess["sid"])
 
     return web.json_response(
         {
@@ -557,6 +579,7 @@ async def handle_machine_prepare(request: web.Request) -> web.Response:
             "hasSavedPassword": has_saved_pwd,
             "username": m["username"],
             "usernameSource": m["usernameSource"],
+            "ticket": prep_ticket,
         }
     )
 
@@ -630,7 +653,15 @@ async def handle_terminals_list(request: web.Request) -> web.Response:
 async def handle_terminals_open(request: web.Request) -> web.Response:
     sess = require_auth(request, check_csrf=True)
     body = await read_json_body(request)
-    mid = str(body.get("machineId") or body.get("id") or "").strip()
+
+    prep_ticket = str(body.get("ticket") or "").strip()
+    prep = {}
+    if prep_ticket:
+        info = PREPARE_TICKETS.pop(prep_ticket, None)
+        if info and info[2] >= time.time():
+            prep = info[0]
+
+    mid = str(body.get("machineId") or body.get("id") or prep.get("machineId") or "").strip()
     m = await find_machine(mid)
     if not m:
         return web.json_response({"error": "未找到该机器。"}, status=404)
@@ -638,20 +669,20 @@ async def handle_terminals_open(request: web.Request) -> web.Response:
         return web.json_response({"error": "机器当前离线，无法连接。"}, status=400)
 
     row = get_machine_row(mid)
-    use_saved = bool(body.get("useSaved"))
-    username = str(body.get("username") or "").strip()
-    password = str(body.get("password") or "")
-    remember = bool(body.get("remember"))
-    trust = bool(body.get("trust"))
-    fingerprint = str(body.get("fingerprint") or "").strip()
+    use_saved = bool(body.get("useSaved") or prep.get("useSaved"))
+    username = str(body.get("username") or prep.get("username") or "").strip()
+    password = str(body.get("password") or prep.get("password") or "")
+    remember = bool(body.get("remember") or prep.get("remember"))
+    trust = bool(body.get("trust") or prep.get("trust"))
+    fingerprint = str(body.get("fingerprint") or prep.get("fingerprint") or "").strip()
     cols = int(body.get("cols") or 80)
     rows = int(body.get("rows") or 24)
     request_id = str(body.get("requestId") or "")
 
-    if use_saved and row:
+    if (use_saved or not password) and row:
         if not username:
             username = row["ssh_username"]
-        if not password:
+        if not password and row["ssh_password_enc"]:
             password = decrypt_text(row["ssh_password_enc"])
 
     if not username or not password:
