@@ -1,0 +1,9 @@
+.DS_Store
+*.log
+*.tmp
+.env
+.frps_token
+.frps_dashboard_pwd
+packages/
+*.tar.gz
+*.zip
