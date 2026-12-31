@@ -68,6 +68,34 @@ server {
         return 301 /;
     }
 
+    # FRP 控制台手机端 API 与持久终端 WebSocket
+    location ^~ /console/api/ {
+        proxy_pass http://127.0.0.1:7600;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 60s;
+    }
+
+    location ~ ^/console/(stream|ws)$ {
+        proxy_pass http://127.0.0.1:7600;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+
+    location = /app/frp/latest.json {
+        proxy_pass http://127.0.0.1:7600;
+        proxy_set_header Host $host;
+    }
+
     # FRP Dashboard 管理面板（自带 Basic Auth）
     location / {
         proxy_pass http://127.0.0.1:__DASH_PORT__;
