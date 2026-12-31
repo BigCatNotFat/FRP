@@ -351,11 +351,11 @@ class TerminalSession:
                 chunk = await self.proc.stdout.read(4096)
                 if not chunk:
                     break
-                text = chunk.decode("utf-8", errors="replace")
+                b64_data = base64.b64encode(chunk).decode("ascii")
                 self.seq += 1
-                item = (self.seq, text)
+                item = (self.seq, b64_data)
                 self.buffer.append(item)
-                await self._broadcast({"type": "output", "seq": self.seq, "data": text})
+                await self._broadcast({"type": "output", "seq": self.seq, "data": b64_data})
         except asyncio.CancelledError:
             return
         except Exception as e:
